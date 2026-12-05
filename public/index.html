@@ -1,0 +1,174 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Adnaan SafeCam</title>
+<style>
+body {
+  font-family: Arial;
+  background: #f1f4f8;
+  padding: 20px;
+}
+.container {
+  max-width: 600px;
+  margin: auto;
+  background: white;
+  padding: 20px;
+  border-radius: 15px;
+}
+input, button {
+  width: 100%;
+  padding: 14px;
+  margin: 8px 0;
+  box-sizing: border-box;
+  border-radius: 8px;
+}
+input { border: 1px solid #aaa; }
+button {
+  background: #1457c5;
+  color: white;
+  border: 0;
+  font-size: 16px;
+}
+.stop { background: #b32626; }
+video {
+  width: 100%;
+  background: black;
+  margin-top: 15px;
+  border-radius: 10px;
+}
+</style>
+</head>
+<body>
+<div class="container">
+<h2>Adnaan SafeCam</h2>
+<p>Camera sharing starts only when the camera user presses Start and allows camera access.</p>
+
+<input id="room" placeholder="Enter private room code">
+
+<button onclick="joinRoom()">Join Room</button>
+<button id="start" onclick="startCamera()" disabled>Start Camera Sharing</button>
+<button class="stop" onclick="stopCamera()">Stop Sharing</button>
+<button onclick="viewCamera()">Connect as Viewer</button>
+
+<p id="status">Not connected</p>
+
+<h3>Your Camera</h3>
+<video id="local" autoplay muted playsinline></video>
+
+<h3>Live Viewer</h3>
+<video id="remote" autoplay playsinline controls></video>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const socket = io();
+let room = "";
+let stream = null;
+let pc = null;
+let role = "";
+
+function msg(t) {
+  document.getElementById("status").innerText = t;
+}
+
+function joinRoom() {
+  room = document.getElementById("room").value.trim();
+  if (!/^[A-Za-z0-9_-]{4,32}$/.test(room)) {
+    msg("Enter a room code of 4-32 characters.");
+    return;
+  }
+  socket.emit("join-room", room);
+  document.getElementById("start").disabled = false;
+  msg("Joined room successfully.");
+}
+
+function makePeer() {
+  if (pc) pc.close();
+  pc = new RTCPeerConnection({
+    iceServers: [{urls:"stun:stun.l.google.com:19302"}]
+  });
+
+  pc.onicecandidate = e => {
+    if (e.candidate) socket.emit("ice-candidate", e.candidate);
+  };
+
+  pc.ontrack = e => {
+    document.getElementById("remote").srcObject = e.streams[0];
+    msg("Live video connected.");
+  };
+}
+
+async function startCamera() {
+  try {
+    role = "camera";
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: true,
+      audio: false
+    });
+
+    document.getElementById("local").srcObject = stream;
+    makePeer();
+
+    stream.getTracks().forEach(track => pc.addTrack(track, stream));
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    socket.emit("offer", pc.localDescription);
+
+    msg("Camera sharing is ON.");
+  } catch (e) {
+    msg("Camera error: " + e.message);
+  }
+}
+
+function viewCamera() {
+  role = "viewer";
+  makePeer();
+  msg("Waiting for camera phone...");
+}
+
+socket.on("offer", async offer => {
+  if (role !== "viewer") return;
+  await pc.setRemoteDescription(offer);
+  const answer = await pc.createAnswer();
+  await pc.setLocalDescription(answer);
+  socket.emit("answer", pc.localDescription);
+});
+
+socket.on("answer", async answer => {
+  if (role === "camera") {
+    await pc.setRemoteDescription(answer);
+    msg("Viewer connected.");
+  }
+});
+
+socket.on("ice-candidate", async candidate => {
+  if (pc) {
+    try { await pc.addIceCandidate(candidate); } catch(e) {}
+  }
+});
+
+socket.on("sharing-stopped", () => {
+  document.getElementById("remote").srcObject = null;
+  msg("Camera sharing stopped.");
+});
+
+function stopCamera() {
+  if (stream) {
+    stream.getTracks().forEach(t => t.stop());
+    stream = null;
+  }
+  if (pc) {
+    pc.close();
+    pc = null;
+  }
+  document.getElementById("local").srcObject = null;
+  socket.emit("stop-sharing");
+  msg("Sharing stopped.");
+}
+</script>
+</body>
+</html>
